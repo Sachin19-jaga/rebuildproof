@@ -6,7 +6,9 @@
 """
 import hashlib
 import json
+import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from sqlalchemy import insert, select, text
@@ -38,7 +40,7 @@ def create(folder: Path) -> None:
         content = storage.load(name)
         (folder / "files" / name).write_bytes(content)
         files[name] = _digest(content)
-    manifest = {"notes": _digest(data), "files": files}
+    manifest = {"created_at": datetime.now(timezone.utc).isoformat(), "notes": _digest(data), "files": files}
     (folder / "manifest.json").write_text(json.dumps(manifest, indent=2))
 
 
@@ -61,6 +63,11 @@ def verify(folder: Path, checklist: Path | None = None) -> list[str]:
     """Return every difference between the live data and what was backed up."""
     manifest = json.loads((checklist or folder / "manifest.json").read_text())
     problems = []
+    # An old backup restores cleanly but silently loses everything added since.
+    limit = float(os.getenv("MAX_BACKUP_AGE_HOURS", "24"))
+    age = (datetime.now(timezone.utc) - datetime.fromisoformat(manifest["created_at"])).total_seconds() / 3600
+    if age > limit:
+        problems.append(f"backup is too old: {age:.0f} hours (limit {limit:.0f})")
     if _digest(_encode(_rows())) != manifest["notes"]:
         problems.append("database rows differ from the backup")
     present = set(storage.list_names())

@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -64,6 +65,7 @@ DAMAGE = {
     "lost-rows": (lambda b: _edit_rows(b, lambda r: r[:-2]), "database rows differ"),
     "changed-row": (lambda b: _edit_rows(b, lambda r: [{**r[0], "body": "altered"}, *r[1:]]), "database rows differ"),
     "cut-off-database": (lambda b: (b / "notes.json").write_bytes((b / "notes.json").read_bytes()[:40]), "JSONDecodeError"),
+    "old-backup": (lambda b: None, "backup is too old"),  # backdated when it is taken
     "missing-database": (lambda b: (b / "notes.json").unlink(), "FileNotFoundError"),
 }
 
@@ -84,6 +86,8 @@ def drill(damage: str | None = None) -> dict:
         compose(project, "exec", "-T", "app", "python", "-m", "app.backup", "create", "/tmp/backup")
         compose(project, "cp", "app:/tmp/backup", str(backup))
         compose(project, "down", "-v")
+        if damage == "old-backup":
+            backdate(backup)
         trusted = work / "trusted-manifest.json"
         shutil.copy(backup / "manifest.json", trusted)  # kept apart from the backup
         if damage:
@@ -116,6 +120,13 @@ def drill(damage: str | None = None) -> dict:
         (out / f"{run_id}.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report, indent=2))
     return report
+
+
+def backdate(backup: Path, days: int = 3) -> None:
+    """Make the backup look like the backup job stopped running days ago."""
+    manifest = json.loads((backup / "manifest.json").read_text())
+    manifest["created_at"] = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    (backup / "manifest.json").write_text(json.dumps(manifest))
 
 
 def main() -> int:

@@ -23,3 +23,15 @@ def test_bad_input_is_rejected():
         assert client.put("/files/.env", content=b"x").status_code == 422
         assert client.put("/files/big", content=b"x" * 1_000_001).status_code == 413
         assert client.get("/files/missing").status_code == 404
+
+
+def test_old_backup_is_reported(tmp_path, monkeypatch):
+    from app import backup
+
+    monkeypatch.setenv("LOCAL_STORAGE_DIR", str(tmp_path / "store"))
+    folder = tmp_path / "backup"
+    with TestClient(app):
+        backup.create(folder)
+        assert backup.verify(folder) == []
+        monkeypatch.setenv("MAX_BACKUP_AGE_HOURS", "-1")
+        assert backup.verify(folder)[0].startswith("backup is too old")
