@@ -2,7 +2,7 @@
 
     python -m app.backup create  <folder>
     python -m app.backup restore <folder>   # into an empty app only
-    python -m app.backup verify  <folder>
+    python -m app.backup verify  <folder> [trusted manifest.json]
 """
 import hashlib
 import json
@@ -57,9 +57,9 @@ def restore(folder: Path) -> None:
         storage.save(path.name, path.read_bytes())
 
 
-def verify(folder: Path) -> list[str]:
+def verify(folder: Path, checklist: Path | None = None) -> list[str]:
     """Return every difference between the live data and what was backed up."""
-    manifest = json.loads((folder / "manifest.json").read_text())
+    manifest = json.loads((checklist or folder / "manifest.json").read_text())
     problems = []
     if _digest(_encode(_rows())) != manifest["notes"]:
         problems.append("database rows differ from the backup")
@@ -79,7 +79,7 @@ if __name__ == "__main__":
     elif action == "restore":
         restore(target)
     elif action == "verify":
-        found = verify(target)
+        found = verify(target, Path(sys.argv[3]) if len(sys.argv) > 3 else None)
         print(json.dumps(found))
         sys.exit(1 if found else 0)
     else:

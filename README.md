@@ -13,6 +13,9 @@ RebuildProof builds a temporary copy from code, tests it, deletes it and reports
 - Backup and restore inside the Azure drill (it still starts empty)
 - Failure diagnosis with AI, dashboard, scheduled runs
 
+## Test all failure cases
+    python -m drill.suite          # then open reports/dashboard.html
+
 ## Run on your laptop
     python -m venv .venv
     .venv\Scripts\activate

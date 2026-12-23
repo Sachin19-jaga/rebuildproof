@@ -1,11 +1,12 @@
 """Practice recovery on your laptop: add data, back up, destroy, rebuild, restore, check.
 
     python -m drill.local
-    python -m drill.local --break missing-file    # or: changed-file, lost-rows
+    python -m drill.local --break missing-file    # see DAMAGE below for all cases
 
 Uses its own Docker project, so your normal running app and its data are not touched.
 """
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -41,22 +42,33 @@ def seed() -> None:
             client.put(f"/files/document-{i}.txt", content=f"document {i}".encode()).raise_for_status()
 
 
-def sabotage(backup: Path, kind: str) -> None:
-    """Damage the backup on purpose, to prove the drill notices."""
-    if kind == "missing-file":
-        (backup / "files" / "document-1.txt").unlink()
-    elif kind == "changed-file":
-        (backup / "files" / "document-1.txt").write_bytes(b"corrupted")
-    elif kind == "lost-rows":
-        rows = json.loads((backup / "notes.json").read_bytes())
-        (backup / "notes.json").write_text(json.dumps(rows[:-2]))
+def _edit_rows(backup: Path, change) -> None:
+    rows = json.loads((backup / "notes.json").read_bytes())
+    (backup / "notes.json").write_text(json.dumps(change(rows), sort_keys=True))
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--break", dest="damage", choices=["missing-file", "changed-file", "lost-rows"])
-    damage = parser.parse_args().damage
+def _forge(backup: Path) -> None:
+    """Alter a file AND update the checklist inside the backup to match."""
+    (backup / "files" / "document-1.txt").write_bytes(b"forged")
+    manifest = json.loads((backup / "manifest.json").read_text())
+    manifest["files"]["document-1.txt"] = hashlib.sha256(b"forged").hexdigest()
+    (backup / "manifest.json").write_text(json.dumps(manifest))
 
+
+# name: (how to damage the backup, text the drill must report to count as caught)
+DAMAGE = {
+    "missing-file": (lambda b: (b / "files" / "document-1.txt").unlink(), "file missing: document-1.txt"),
+    "changed-file": (lambda b: (b / "files" / "document-1.txt").write_bytes(b"corrupted"), "file changed: document-1.txt"),
+    "empty-file": (lambda b: (b / "files" / "document-2.txt").write_bytes(b""), "file changed: document-2.txt"),
+    "forged-checklist": (_forge, "file changed: document-1.txt"),
+    "lost-rows": (lambda b: _edit_rows(b, lambda r: r[:-2]), "database rows differ"),
+    "changed-row": (lambda b: _edit_rows(b, lambda r: [{**r[0], "body": "altered"}, *r[1:]]), "database rows differ"),
+    "cut-off-database": (lambda b: (b / "notes.json").write_bytes((b / "notes.json").read_bytes()[:40]), "JSONDecodeError"),
+    "missing-database": (lambda b: (b / "notes.json").unlink(), "FileNotFoundError"),
+}
+
+
+def drill(damage: str | None = None) -> dict:
     run_id = uuid.uuid4().hex[:6]
     project = f"rebuildproof-drill-{run_id}"
     work = Path(tempfile.mkdtemp())
@@ -72,8 +84,10 @@ def main() -> int:
         compose(project, "exec", "-T", "app", "python", "-m", "app.backup", "create", "/tmp/backup")
         compose(project, "cp", "app:/tmp/backup", str(backup))
         compose(project, "down", "-v")
+        trusted = work / "trusted-manifest.json"
+        shutil.copy(backup / "manifest.json", trusted)  # kept apart from the backup
         if damage:
-            sabotage(backup, damage)
+            DAMAGE[damage][0](backup)
 
         print("3/4 rebuilding and restoring")
         started = time.time()
@@ -83,7 +97,8 @@ def main() -> int:
         compose(project, "exec", "-T", "app", "python", "-m", "app.backup", "restore", "/tmp/backup")
 
         print("4/4 checking the restored data")
-        result = compose(project, "exec", "-T", "app", "python", "-m", "app.backup", "verify", "/tmp/backup", check=False)
+        compose(project, "cp", str(trusted), "app:/tmp/trusted.json")
+        result = compose(project, "exec", "-T", "app", "python", "-m", "app.backup", "verify", "/tmp/backup", "/tmp/trusted.json", check=False)
         report["problems"] = json.loads(result.stdout)
         with httpx.Client(base_url=URL, timeout=30) as client:
             report["checks"] = run_checks(client)
@@ -100,6 +115,13 @@ def main() -> int:
         out.mkdir(exist_ok=True)
         (out / f"{run_id}.json").write_text(json.dumps(report, indent=2))
         print(json.dumps(report, indent=2))
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--break", dest="damage", choices=list(DAMAGE))
+    report = drill(parser.parse_args().damage)
     return 0 if report["passed"] and report["cleaned_up"] else 1
 
 
